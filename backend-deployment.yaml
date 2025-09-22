@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nycad-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nycad-backend
+  template:
+    metadata:
+      labels:
+        app: nycad-backend
+    spec:
+      containers:
+      - name: backend
+        image: nycad-backend:latest
+        imagePullPolicy: Never   # Important for Minikube local image
+        ports:
+        - containerPort: 4000
+        env:
+        - name: PGHOST
+          value: "postgres"       # Matches your Postgres service name
+        - name: PGPORT
+          value: "5432"
+        - name: PGUSER
+          value: "postgres"
+        - name: PGPASSWORD
+          value: "password"
+        - name: PGDATABASE
+          value: "nycad"
+        readinessProbe:
+          tcpSocket:
+            port: 4000
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        livenessProbe:
+          tcpSocket:
+            port: 4000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nycad-backend
+spec:
+  selector:
+    app: nycad-backend
+  ports:
+  - port: 3000
+    targetPort: 3000
+  type: ClusterIP
+
