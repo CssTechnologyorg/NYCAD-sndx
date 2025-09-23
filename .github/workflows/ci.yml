@@ -1,69 +1,82 @@
-name: CI Workflow
+name: ci
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
+
+permissions:
+  contents: read
 
 jobs:
-  backend:
-   
-    name: Backend Tests
+  build-and-scan:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+         fetch-depth: 0 
+      - name: SonarQube Scan
+        uses: sonarsource/sonarqube-scan-action@v6
         env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: "admin@123"
-          POSTGRES_DB: fhv
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d fhv"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=5
-
-    steps:
-      - name: Checkout Code
+            SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+            
+      - name: Checkout repository
         uses: actions/checkout@v4
+                 
+      - name: Build and start all services
+        run: docker compose up -d --build
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Wait for Postgres
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          until pg_isready -h localhost -U user -d testdb; do
+            echo "Waiting for Postgres..."
+            sleep 2
+          done
+          echo "Postgres is ready!"
+
+      - name: Run backend tests
+        run: docker compose exec -T backend npm test
+
+      - name: Build and start frontend
+        run: |
+          docker compose build frontend
+          docker compose up -d frontend
+    
+      - name: Create reports directory
+        run:  rm -rf reports && mkdir -p reports 
+
+      - name: Frontend vulnerability scan with Trivy
+        uses: aquasecurity/trivy-action@0.24.0
         with:
-          node-version: '18'
+          scan-type: image
+          image-ref: nycad-sndx-frontend:latest
+          ignore-unfixed: true
+          format: json
+          output: reports/trivy-frontend.json
+          exit-code: 0
+          severity: HIGH,CRITICAL
 
-      - name: Install Dependencies
-        run: |
-          cd backend
-          npm install
-           
-      - name: Run Tests
-        run: |
-          cd backend
-          npm test
-
-  frontend:
-    name: Frontend Build & Tests
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Backend vulnerability scan with Trivy
+        uses: aquasecurity/trivy-action@0.24.0
         with:
-          node-version: '18'
+          scan-type: image
+          image-ref: nycad-sndx-backend:latest
+          ignore-unfixed: true
+          format: json
+          output: reports/trivy-backend.json
+          exit-code: 0
+          severity: HIGH,CRITICAL
+        
 
-      - name: Install Dependencies
-        run: |
-          cd frontend
-          npm install
+      - name: Upload Trivy scan reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-reports
+          path: reports/
 
-      - name: Build Project
-        run: |
-          cd frontend
-          npm run build
+      - name: Tear down containers
+        if: always()
+        run: docker compose down -v
